@@ -1559,7 +1559,7 @@ if(!HEADLESS){
   function closeRules(){ rulesO.classList.remove('show'); infoBtn.focus(); }
   infoBtn.onclick = openRules; document.getElementById('rulesClose').onclick = closeRules;
   rulesO.addEventListener('click', e=>{ if(e.target===rulesO) closeRules(); });
-  function restart(){ s = freshRun(); active = true; prevPhase = 'play'; overO.classList.remove('show'); paidO.classList.remove('show'); }
+  function restart(){ gapHide(); gapArmed = false; s = freshRun(); active = true; prevPhase = 'play'; overO.classList.remove('show'); paidO.classList.remove('show'); }
   document.getElementById('restartBtn').onclick = restart;
   const muteBtn = document.getElementById('muteBtn');
   muteBtn.onclick = ()=>{ muted = !muted; muteBtn.textContent = muted ? '🔇' : '🔊'; muteBtn.setAttribute('aria-label', muted?'Unmute sound':'Mute sound'); };
@@ -1579,6 +1579,35 @@ if(!HEADLESS){
     if(s.shift!==shiftShown){ shiftShown = s.shift; elStat1.textContent = s.shift; }
     if(s.lives!==livesShown){ livesShown = s.lives; elLives.innerHTML='';
       for(let i=0;i<Math.min(Math.max(s.lives,0),8);i++){ const d=document.createElement('span'); d.className='life'; elLives.appendChild(d); } } }
+
+  /* GAP HINT (PX-2026-11-27-hop). A newcomer's first death is almost always traffic: they hop straight into a car.
+     After the day's FIRST traffic death, once Bot 2969 is back on the kerb, one line over the kerb says what to do:
+     "Wait for a gap, then hop." It goes on the next hop or after 2.2 s, and never shows again that UTC day.
+     Display only (an HTML line over the board, sharp at any size; the canvas is drawn at 208x224 and canvas text
+     there would blur): no rule, timing or scoring change. */
+  const GAP_KEY = 'hop:gaphint:' + new Date().toISOString().slice(0,10);     /* UTC day, like the daily seed */
+  let gapDone = (function(){ try{ return localStorage.getItem(GAP_KEY)==='1'; }catch(e){ return false; } })();
+  let gapArmed = false, gapShownAt = 0;
+  const gapEl = document.createElement('div');
+  gapEl.id = 'fb-hop-hint'; gapEl.hidden = true; gapEl.setAttribute('role','status');
+  gapEl.textContent = 'Wait for a gap, then hop.';
+  gapEl.style.cssText = 'position:fixed;z-index:30;pointer-events:none;transform:translate(-50%,-50%);white-space:nowrap;'+
+    'padding:6px 12px;border-radius:8px;background:rgba(20,14,24,.82);color:#f2a03d;font:700 15px/1.2 system-ui,sans-serif';
+  document.body.appendChild(gapEl);
+  function gapHide(){ gapEl.hidden = true; gapShownAt = 0; }
+  function gapTick(){
+    if(!gapDone && !gapArmed && s.dying && s.deathCause==='splat') gapArmed = true;
+    if(gapArmed && !s.dying && s.phase==='play'){
+      gapArmed = false; gapDone = true; try{ localStorage.setItem(GAP_KEY,'1'); }catch(e){}
+      gapShownAt = performance.now(); gapEl.hidden = false;
+    }
+    if(gapShownAt){
+      if(s.hop || s.phase!=='play' || performance.now()-gapShownAt > 2200){ gapHide(); return; }
+      const r = cv.getBoundingClientRect();
+      gapEl.style.left = (r.left + r.width/2) + 'px';
+      gapEl.style.top = (r.top + r.height*((12*TILE + TILE/2)/H)) + 'px';     /* the start kerb, row 0 */
+    }
+  }
 
   // ---- input: one hop per tap; swipe to steer; queue at most one ----
   function hop(dir){ if(!active) return; if(tryHop(s, dir)) tone(760,0.06,'square',0.05); }
@@ -1726,7 +1755,7 @@ if(!HEADLESS){
       while(acc>=TICK && guard<6){ acc-=TICK; const ev=stepGame(s,TICK); emitSfx(ev); guard++; if(s.phase==='dead') break; }
     } else acc=0;
     if(s.phase==='dead' && prevPhase!=='dead') endRun();
-    prevPhase=s.phase; syncHUD(); draw(); requestAnimationFrame(frame);
+    prevPhase=s.phase; syncHUD(); gapTick(); draw(); requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 
