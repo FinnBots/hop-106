@@ -3617,7 +3617,7 @@ var FB_FAMILY_CODEC = (function(){
     fetch('https://finnstergram.com/assets/holder-prize.json').then(function(r){ return r.ok?r.json():null; }).then(function(j){
       var d=new Date().toISOString().slice(0,10), sub=location.hostname.split('.')[0];
       var w=((j&&j.weeks)||[]).filter(function(x){ return x.sub===sub && x.from<=d && d<=x.to; })[0]; if(!w) return;
-      prize=' The best free run this week wins '+Number(w.oil).toLocaleString('en-GB')+' $OIL.'; $('fbDoorPrize').textContent=prize;
+      prize=' The best free run this week wins '+(w.bot?'a FinnBot and ':'')+Number(w.oil).toLocaleString('en-GB')+' $OIL.'; $('fbDoorPrize').textContent=prize;
       var c=ov.querySelector('.card[data-hd] p'); if(c) c.textContent+=prize;
     }).catch(function(){});
 
