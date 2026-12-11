@@ -3541,6 +3541,90 @@ var FB_FAMILY_CODEC = (function(){
     hide(); }, 9000); })();
 })();
 </script>
+<script id="fb-holder-door">
+/* ==========================================================================
+   FinnBots HOLDER DOOR (2026-12-11; Founder: "Yes, holders first").
+   The weekly notice tells holders to press "the Free holder run button". To reach it they had to tap "Paid · 25", read
+   "costs 25 OIL ... there is no prize", press "Connect & Pay", and only then, with a Bot in the wallet, did the free button
+   appear. In the first prize week nobody entered. This is the direct way in.
+   WHO SEES IT: only someone who arrived by a holder link (?from=holders-…, discord-p<n>, tg-p<n>), or who came back inside
+   Phantom through this door (?hd=1). Nobody else: the free players are children and never see it.
+   WHAT IT TOUCHES: words and buttons. It presses the page's own buttons (Paid, Connect) and hides the 25 $OIL button while
+   the door is open. It builds, signs and sends nothing; the free run itself is fb-holder-run, unchanged.
+   Source of truth: templates/holder-door.js, put in by apply-holder-door.js. Gate: check-holder-door.js (real Chrome).
+   ========================================================================== */
+(function(){
+  try{
+    var q=new URLSearchParams(location.search), from=q.get('from')||'', back=q.get('hd')==='1';
+    if(!back && !/^(holders-[\w-]+|discord-p\d+|tg-p\d+)$/.test(from)) return;
+    var $=function(i){ return document.getElementById(i); };
+    var ov=$('paidOverlay'), conn=$('connectBtn'), stat=$('walletStatus');
+    if(!ov || !conn || !stat || !$('modePaid') || !$('confirmEnter') || !$('modeFree')) return;
+    var NAME=(document.title.split(/\s[—–|-]\s/)[0]||'this game').trim(), open=false, prize='', waited=null, none=false;
+    var css=document.createElement('style');
+    css.textContent='body.fb-hd #paidPlayBtn{display:none!important}body.fb-hd-card #walletbar,body.fb-hd-card #facts,body.fb-hd-card .fb-coach{visibility:hidden!important}#fbDoor .ghostbtn{margin-top:8px}#fbDoorNote{margin:10px 0 0}';
+    document.head.appendChild(css);
+
+    var sheet=document.createElement('div'); sheet.className='sheet'; sheet.id='fbDoor';
+    sheet.innerHTML='<div class="panel"><h2>Your free holder run</h2><p>Hold a FinnBot? You get <b>one free ranked run a day</b> on <span id="fbDoorName"></span>. It costs no $OIL.<span id="fbDoorPrize"></span></p>'+
+      '<p style="font-size:13px;opacity:.85">For the grown-up who owns the wallet. Phantom asks you to approve twice: once to start, once to post your score. Solana takes a tiny network fee in SOL.</p>'+
+      '<button class="again" id="fbDoorGo" type="button">Connect wallet</button><button class="ghostbtn" id="fbDoorNo" type="button">Just play, no wallet</button></div>';
+    document.body.appendChild(sheet); $('fbDoorName').textContent=NAME;
+
+    function connected(){ return /Connected as/.test(stat.textContent||''); }
+    function phone(){ return !!(window.PhantomMobile && PhantomMobile.isMobile()); }
+    function provider(){ return !!((window.phantom && window.phantom.solana) || (window.solana && window.solana.isPhantom)); }
+    function go(){
+      sheet.classList.remove('show'); document.body.classList.remove('fb-hd-card');
+      if(!provider() && phone() && !back){   // a phone browser has no wallet: the same page opens inside Phantom, door and all
+        location.href='https://phantom.app/ul/browse/'+encodeURIComponent(location.origin+location.pathname+'?src=browse&hd=1')+'?ref='+encodeURIComponent(location.origin); return; }
+      enter(); if(!connected()) conn.click();
+    }
+    function enter(){ open=true; document.body.classList.add('fb-hd'); if(!document.body.classList.contains('mode-paid')) $('confirmEnter').click(); dress(); }
+    /* back to the free game: the game's own Free button leaves the start card up, so the door takes it down itself */
+    function leave(){ open=false; document.body.classList.remove('fb-hd','fb-hd-card'); sheet.classList.remove('show'); if($('paidPlayBtn')){ ov.classList.remove('show'); ov.innerHTML=''; } }
+
+    /* the start card, in holder words. Only while it IS the start card (#paidPlayBtn): the run-over card is left alone */
+    function dress(){
+      if(!open) return;
+      document.body.classList.toggle('fb-hd-card', !!$('paidPlayBtn'));   // the price bar and the hint step aside only while this card is up
+      if(!$('paidPlayBtn')) return;
+      var card=ov.querySelector('.card'); if(!card) return;
+      if(!card.getAttribute('data-hd')){ card.setAttribute('data-hd','1');
+        card.querySelector('h2').textContent=NAME+' — HOLDERS';
+        card.querySelector('p').textContent='One free ranked run a day for FinnBot holders. It costs no $OIL.'+prize;
+        var n=document.createElement('div'); n.id='fbDoorNote'; card.appendChild(n); var w=document.createElement('p'); w.id='fbDoorSay'; card.appendChild(w); }
+      var note=$('fbDoorNote'), s;
+      var say=$('fbDoorSay'), t=/\bwarn\b/.test(stat.className) ? (stat.textContent||'').replace(/^Connected as \S{4}…\S{4}/,'').trim() : '';   // the page's own "cancelled" / "didn't start" words, which sit in the hidden bar
+      if(/\$OIL — need|Connect a wallet holding/.test(t)) t='';
+      if(say.textContent!==t) say.textContent=t;
+      if($('hrunBox')){ s='run'; none=false; } else if(!connected()) s='connect'; else if(none) s='none'; else s='wait';
+      if(note.getAttribute('data-s')===s) return; note.setAttribute('data-s',s);
+      note.innerHTML= s==='connect' ? '<button class="btn" id="fbDoorConn" type="button">Connect wallet</button>'
+        : s==='wait' ? '<p>Looking for a FinnBot in your wallet…</p>'
+        : s==='none' ? '<p>We couldn’t find a FinnBot in this wallet. If you hold one, reload and connect the wallet it is in.</p><button class="btn" id="fbDoorFree" type="button">Play free instead</button>' : '';
+      if($('fbDoorConn')) $('fbDoorConn').addEventListener('click', function(){ conn.click(); });
+      if($('fbDoorFree')) $('fbDoorFree').addEventListener('click', function(){ leave(); $('modeFree').click(); });
+      if(s==='wait'){ clearTimeout(waited); waited=setTimeout(function(){ none=true; dress(); }, 12000); }
+    }
+    new MutationObserver(dress).observe(ov,{childList:true,subtree:true});
+    new MutationObserver(dress).observe(stat,{childList:true,subtree:true,characterData:true});
+    $('fbDoorGo').addEventListener('click', go);
+    $('fbDoorNo').addEventListener('click', leave);
+    $('modeFree').addEventListener('click', leave);
+
+    /* this week's prize, from the site's one schedule; no line when this is not the prize game today */
+    fetch('https://finnstergram.com/assets/holder-prize.json').then(function(r){ return r.ok?r.json():null; }).then(function(j){
+      var d=new Date().toISOString().slice(0,10), sub=location.hostname.split('.')[0];
+      var w=((j&&j.weeks)||[]).filter(function(x){ return x.sub===sub && x.from<=d && d<=x.to; })[0]; if(!w) return;
+      prize=' The best free run this week wins '+Number(w.oil).toLocaleString('en-GB')+' $OIL.'; $('fbDoorPrize').textContent=prize;
+      var c=ov.querySelector('.card[data-hd] p'); if(c) c.textContent+=prize;
+    }).catch(function(){});
+
+    if(back) enter(); else { sheet.classList.add('show'); document.body.classList.add('fb-hd-card'); }
+  }catch(e){ /* the door must never break a game */ }
+})();
+</script>
 <script id="fb-beacon">(function(){try{if(/(?:^|;\s*)fb-me=1(?:;|$)/.test(document.cookie||''))return;}catch(e){}var s=document.createElement('script');s.defer=true;s.src='https://static.cloudflareinsights.com/beacon.min.js';s.setAttribute('data-cf-beacon','{"token": "b11bf18cfe07453484c01ca2d417e772"}');(document.body||document.documentElement).appendChild(s);})();</script>
 <script id="fb-analytics">
 /* ==========================================================================
