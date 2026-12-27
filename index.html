@@ -1191,6 +1191,13 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
 @keyframes fb-coach-in-at{ from{ transform:translateY(10px); } }
 @media (prefers-reduced-motion: reduce){ .fb-coach{ animation:none; transition:none; } }
 </style>
+<style id="fb-hand-css">
+/* FinnBots FIRST MOVE — the finger drawn over the board (templates/hand-layer.js) */
+.fb-hand{ position:fixed; left:0; top:0; z-index:79; width:0; height:0; pointer-events:none; opacity:0; transition:opacity .2s; }
+.fb-hand svg{ position:absolute; left:-17px; top:-4px; filter:drop-shadow(0 3px 4px rgba(0,0,0,.5)); transition:transform .12s; transform-origin:17px 4px; }
+.fb-hand i{ position:absolute; left:-24px; top:-24px; width:48px; height:48px; box-sizing:border-box; border-radius:50%; border:4px solid var(--fb-amber,#f2a03d); background:rgba(242,160,61,.3); transition:transform .12s, opacity .12s; }
+.fb-hand b{ position:absolute; min-width:58px; box-sizing:border-box; padding:12px 14px; border-radius:12px; background:#fff; color:#1d1722; border:3px solid #1d1722; border-bottom-width:7px; font:700 24px/1 var(--body,system-ui); text-align:center; white-space:nowrap; transition:transform .1s; }
+</style>
 </head>
 <body>
   <div class="wrap">
@@ -1338,8 +1345,13 @@ const LANES = [
 
 function mulOf(shift){ return Math.min(1.9, 1 + 0.08 * (shift - 1)); }
 
-function buildLanes(shift){
-  const mul = mulOf(shift), lanes = [];
+/* FREE PLAY STARTS GENTLY (26 Dec 2026): 10 people started, 1 was still there after 30 s. Slower traffic on shifts 1 to 3,
+   the clock waits for the first hop, a lost Bot who had crossed the road starts again on the grass, and the way home is wider.
+   `easy` is set only by a free run; a paid run and every gate call newRun() with nothing and get the game exactly as it was. */
+const EASY = { slow:[0.55,0.7,0.85], snap:3.2, graze:6, reach:7 };   /* graze: px of a bumper that only brushes you; reach: px past a raft's end that still holds */
+function soft(s){ return !!s.easy && s.shift<=EASY.slow.length; }
+function buildLanes(shift, easy){
+  const mul = mulOf(shift) * ((easy && EASY.slow[shift-1]) || 1), lanes = [];
   for(let r=0;r<ROWS;r++){
     const d = LANES[r], lane = { kind:d.kind };
     if(d.kind==='road' || d.kind==='river'){
@@ -1350,9 +1362,10 @@ function buildLanes(shift){
       lane.ents = [];
       const off = (r * 37) % (d.period * TILE);
       for(let i=0;i<d.count;i++) lane.ents.push({ x: i*d.period*TILE + off, w:d.w });
+      if(easy && shift===1 && lane.isRoad && d.count>2) lane.ents.splice(1,1);   /* one car fewer on each road of the first shift */
       if(d.plat==='drum'){
         lane.ents.forEach(e=>{ e.drum = true; });
-        const divers = shift>=3 ? 2 : 1;                 // more diving groups later
+        const divers = (easy && shift===1) ? 0 : shift>=3 ? 2 : 1;                 // more diving groups later
         for(let k=0;k<divers && k<lane.ents.length;k++){
           const e = lane.ents[(k*2) % lane.ents.length]; e.dive = true; e.dt = k*1700;
         }
@@ -1368,16 +1381,16 @@ function mkBays(){ return BAY_COLS.map(()=>({ filled:false, sip:false, fly:false
 
 function drumSubmerged(e){ const t = (e.dt||0) % 5000; return t >= 3700; }        // up<3000 flash<3700 down
 function drumFlash(e){ const t = (e.dt||0) % 5000; return t >= 3000 && t < 3700; }
-function platUnder(lane, fx){ const c = fx + TILE/2;
-  for(const e of lane.ents){ if(c >= e.x && c < e.x + e.w*TILE) return e; } return null; }
-function vehHit(lane, fx){ for(const e of lane.ents){ if(fx < e.x + e.w*TILE && fx + TILE > e.x) return true; } return false; }
+function platUnder(lane, fx, extra){ const c = fx + TILE/2, m = extra||0;
+  for(const e of lane.ents){ if(c >= e.x - m && c < e.x + e.w*TILE + m) return e; } return null; }
+function vehHit(lane, fx, graze){ const m = graze||0; for(const e of lane.ents){ if(fx + m < e.x + e.w*TILE && fx + TILE - m > e.x) return true; } return false; }
 function gatorMouthHit(e, fx, dir){ const c = fx + TILE/2;
   const mouthX = dir>0 ? e.x + (e.w-1)*TILE : e.x;   // mouth is the leading tile
   return c >= mouthX && c < mouthX + TILE; }
 function snakeHit(sn, fx){ return fx < sn.x + TILE && fx + TILE > sn.x; }
 
-function resetLife(s){ s.fx = 6*TILE; s.row = 0; s.face='u'; s.hop=null; s.queued=null;
-  s.maxRow = 0; s.timeLeft = LIFE_TIME; s._lastBeep = 99; s.hasSip = false; }
+function resetLife(s, saved){ s.fx = 6*TILE; s.row = saved || 0; s.face='u'; s.hop=null; s.queued=null;
+  s.maxRow = s.row; s.timeLeft = LIFE_TIME; s._lastBeep = 99; s.hasSip = false; }
 
 function spawnForShift(s){
   // Sip escort rides a crate on a river lane (shift 1+). One at a time.
@@ -1396,21 +1409,21 @@ function spawnForShift(s){
 // Tiny deterministic RNG so headless runs are reproducible.
 function mkRng(seed){ let a = seed>>>0 || 1; return function(){ a ^= a<<13; a ^= a>>>17; a ^= a<<5; a>>>=0; return a/4294967296; }; }
 
-function newRun(){
+function newRun(easy){
   /* `phase` is the CHASSIS TERMINATION CONTRACT and nothing else: play | dead.
      The death beat used to live in it, and a sub-state parked there is one no
      driver can see past — every driver in the factory loops `while(phase===
      "play")`, so each death TRUNCATED the run it was measuring. */
   const s = { phase:'play', dying:false, shift:1, score:0, lives:5, baysFilled:0, baysTotal:0,
-    runMs:0, extraAwarded:false, deathT:0, deathCause:null };
+    easy:easy===true, begun:false, runMs:0, extraAwarded:false, deathT:0, deathCause:null };
   s.rng = mkRng(0x106);
-  s.lanes = buildLanes(1); s.bays = mkBays();
+  s.lanes = buildLanes(1, s.easy); s.bays = mkBays();
   resetLife(s); spawnForShift(s);
   return s;
 }
 
 function nextShift(s){
-  s.lanes = buildLanes(s.shift); s.bays = mkBays(); s.baysFilled = 0;
+  s.lanes = buildLanes(s.shift, s.easy); s.bays = mkBays(); s.baysFilled = 0;
   spawnForShift(s); resetLife(s);
 }
 
@@ -1426,7 +1439,9 @@ function die(s, cause, ev){
 
 function resolveHome(s, ev){
   const col = Math.max(0, Math.min(COLS-1, Math.round(s.fx/TILE)));
-  const bi = BAY_COLS.indexOf(col);
+  let bi = BAY_COLS.indexOf(col);
+  if(soft(s) && !(bi>=0 && !s.bays[bi].filled && !s.bays[bi].gator)){   /* near enough counts: the closest open bay */
+    let d = EASY.snap*TILE; BAY_COLS.forEach((c,i)=>{ const b=s.bays[i], e=Math.abs(c*TILE-s.fx); if(!b.filled && !b.gator && e<=d){ d=e; bi=i; } }); }
   const bay = bi>=0 ? s.bays[bi] : null;
   if(!bay || bay.filled || bay.gator){ die(s,'hedge',ev); return; }
   bay.filled = true; bay.sip = s.hasSip;
@@ -1445,9 +1460,9 @@ function resolveHome(s, ev){
 function resolveLanding(s, ev){
   const r = s.row, lane = s.lanes[r];
   if(lane.kind==='home'){ resolveHome(s, ev); return; }
-  if(lane.kind==='road'){ if(vehHit(lane, s.fx)) die(s,'splat',ev); return; }
+  if(lane.kind==='road'){ if(vehHit(lane, s.fx, soft(s) ? EASY.graze : 0)) die(s,'splat',ev); return; }
   if(lane.kind==='river'){
-    const p = platUnder(lane, s.fx);
+    const p = platUnder(lane, s.fx, soft(s) ? EASY.reach : 0);
     if(!p){ die(s,'drown',ev); return; }
     if(p.dive && drumSubmerged(p)){ die(s,'sink',ev); return; }
     if(p.gator && gatorMouthHit(p, s.fx, lane.dir)){ die(s,'gator',ev); return; }
@@ -1462,10 +1477,10 @@ function resolveLanding(s, ev){
 
 function resolveStanding(s, ev){
   const r = s.row, lane = s.lanes[r];
-  if(lane.kind==='road'){ if(vehHit(lane, s.fx)) die(s,'splat',ev); return; }
+  if(lane.kind==='road'){ if(vehHit(lane, s.fx, soft(s) ? EASY.graze : 0)) die(s,'splat',ev); return; }
   if(lane.kind==='median'){ if(s.snake && snakeHit(s.snake, s.fx)) die(s,'snake',ev); return; }
   if(lane.kind==='river'){
-    const p = platUnder(lane, s.fx);
+    const p = platUnder(lane, s.fx, soft(s) ? EASY.reach : 0);
     if(!p){ die(s,'drown',ev); return; }
     if(p.dive && drumSubmerged(p)){ die(s,'sink',ev); return; }
     if(p.gator && gatorMouthHit(p, s.fx, lane.dir)){ die(s,'gator',ev); return; }
@@ -1500,10 +1515,11 @@ function stepGame(s, dtMs){
   const ev = {};
   if(s.dying){
     s.deathT -= dtMs; s.runMs += dtMs;
-    if(s.deathT <= 0){ s.lives--; s.dying=false; if(s.lives <= 0){ s.phase='dead'; ev.over = true; } else { resetLife(s); } }
+    if(s.deathT <= 0){ s.lives--; s.dying=false; if(s.lives <= 0){ s.phase='dead'; ev.over = true; } else { resetLife(s, soft(s) && s.maxRow>=6 ? 6 : 0); } }
     return ev;
   }
   if(s.phase!=='play') return ev;
+  if(s.hop) s.begun = true;
   s.runMs += dtMs;
   const dtScale = dtMs * 60 / 1000;
 
@@ -1554,7 +1570,7 @@ function stepGame(s, dtMs){
 
   // timer (only while a hop-life is live)
   if(s.phase==='play' && !s.dying){
-    s.timeLeft -= dtMs/1000;
+    if(!s.easy || s.begun) s.timeLeft -= dtMs/1000;
     const sec = Math.ceil(s.timeLeft);
     if(s.timeLeft<=10 && sec!==s._lastBeep && sec>0){ s._lastBeep = sec; ev.beep = true; }
     if(s.timeLeft <= 0) die(s,'timeout',ev);
@@ -1575,7 +1591,8 @@ if(!HEADLESS){
   /* EVERY run the page builds is dealt from today's seed (the daily-seed layer, fb-seed, is in <head>
        so FB_SEED exists before this line runs). A bare newRun() — the old restart() and the run built
        at load — carried on the previous run's stream: the free player never got today's challenge. */
-  function freshRun(){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(); }
+  /* a restart in the middle of a PAID run is a paid run too: never the gentle one */
+  function freshRun(paid){ paid=paid||document.body.classList.contains('mode-paid'); try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(!paid); }
   let s = freshRun(), active = true, prevPhase = 'play';
 
   const hero = new Image(); let heroOK = false; hero.onload = ()=>{ heroOK = true; }; hero.src = 'assets/hero/bot-2969.png';
@@ -1704,8 +1721,8 @@ if(!HEADLESS){
     else { hop(dy>0?'d':'u'); } });
 
   // ---- engine contract (Paid layer arms/observes a run) ----
-  function startRun(){ s = freshRun(); active = true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
-  function idleForPaid(){ s = freshRun(); active = false; }
+  function startRun(){ s = freshRun(true); active = true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
+  function idleForPaid(){ s = freshRun(true); active = false; }
   function resumeFree(){ s = freshRun(); active = true; prevPhase='play'; overO.classList.remove('show'); }
   window.HOP106Engine = { start:startRun, idle:idleForPaid, resumeFree:resumeFree, state:()=>s };
   function endRun(){ active = false; syncHUD();
@@ -3508,6 +3525,70 @@ var FB_FAMILY_CODEC = (function(){
     if(card !== overlay) mo.observe(card, watch);
     window.FB_FAMILY = { game: GAME, challenge: CH, e1: E1 };
   }catch(e){ /* the family layer must never break a game */ }
+})();
+</script>
+<script id="fb-hand" data-fb-touch="0.5,0.86 0.5,0.62" data-fb-key="↑">
+/* FinnBots FIRST MOVE — a finger on the board that makes the first move for you to copy (26 Dec 2026).
+   22 games told a new player what to do only in words above the board. This draws the move itself, over the live board,
+   until the first touch or key. A puzzle works its own move out (Engine.hint(), so it is right for today's board); a
+   steering game carries one swipe on this tag. If a puzzle's first touch did nothing, the finger comes back after 6 s.
+   Drawing only: it never takes a touch (pointer-events none), never shows in a Paid run or on a wallet return.
+   SOURCE OF TRUTH: this file + hand-moves.json, injected by apply-hand.js, pinned by verify-game.js, driven by check-hand.js. */
+(function () {
+  'use strict';
+  var tag = document.getElementById('fb-hand'), W = window;
+  var q = ''; try { q = W.location.search || ''; } catch (e) { /* no location: carry on */ }
+  if (!tag || !W.requestAnimationFrame || !document.querySelectorAll || /[?&](phantom_action=|src=browse\b)/.test(q)) return;
+  var touch = tag.getAttribute('data-fb-touch') || '', key = tag.getAttribute('data-fb-key') || '';
+  var coarse = false, still = false;
+  try { coarse = matchMedia('(pointer: coarse)').matches; still = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { /* desktop */ }
+  function engine() { for (var k in W) if (/Engine$/.test(k) && W[k] && typeof W[k].hint === 'function') return W[k]; return null; }
+  function board() {
+    var best = null, area = 0;
+    [].slice.call(document.querySelectorAll('canvas')).forEach(function (c) {
+      var r = c.getBoundingClientRect(), a = r.width * r.height; if (a > area && r.width > 100) { best = r; area = a; } });
+    return best;
+  }
+  /* the move, in screen pixels: { how:'tap'|'drag'|'key', at:[[x,y],…] }, or null when there is nothing to show */
+  function move() {
+    if (document.body.classList.contains('mode-paid') || document.querySelector('.overlay.show')) return null;
+    var r = board(), h = null, e = engine(); if (!r) return null;
+    if (e) { try { h = e.hint(); } catch (x) { h = null; } if (!h) return null; }
+    else if (coarse && touch) h = { drag: touch.split(' ').map(function (p) { return p.split(',').map(Number); }) };
+    else if (!coarse && key) return { how: 'key', key: key, at: [[r.left + r.width / 2, r.top + r.height * 0.62]] };
+    else return null;
+    var at = (h.tap || h.drag).map(function (p) {
+      if (typeof p === 'string') { var b = document.querySelector(p), c = b && b.getBoundingClientRect(); return c && c.width ? [c.left + c.width / 2, c.top + c.height / 2] : null; }
+      return [r.left + p[0] * r.width, r.top + p[1] * r.height]; }).filter(Boolean);
+    return at.length ? { how: h.tap ? 'tap' : 'drag', at: at } : null;
+  }
+  var box = document.createElement('div'); box.className = 'fb-hand'; box.setAttribute('aria-hidden', 'true');
+  box.innerHTML = '<i></i><svg viewBox="0 0 40 48" width="40" height="48"><path d="M13 4a4 4 0 0 1 8 0v15l10 3c4 1 6 4 5 8l-2 9c-1 5-4 8-9 8h-6c-4 0-6-2-8-5L3 30c-2-4 3-7 6-4l4 4z" fill="#fff" stroke="#1d1722" stroke-width="2.5" stroke-linejoin="round"/></svg>';
+  var ring = box.firstChild, svg = box.lastChild, cap = null, t0 = 0, on = true, gone = false, timer = 0;
+  document.body.appendChild(box);
+  function put(x, y, down, o) { box.style.transform = 'translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)'; box.style.opacity = o;
+    svg.style.transform = down ? 'scale(.88)' : 'translate(5px,7px)'; ring.style.opacity = down ? 1 : 0; ring.style.transform = 'scale(' + (down ? 1 : .4) + ')'; }
+  function frame(t) {
+    if (gone) return; requestAnimationFrame(frame);
+    var m = on ? move() : null; if (!m) { box.style.opacity = 0; t0 = 0; return; }
+    if (!t0) t0 = t + 500; var p = Math.max(0, t - t0), A = m.at, n = A.length;
+    if (m.how === 'key') { if (!cap) { cap = document.createElement('b'); cap.textContent = m.key; box.appendChild(cap); svg.style.display = 'none'; ring.style.display = 'none'; }
+      put(A[0][0], A[0][1], false, 1); cap.style.transform = 'translate(-50%,-50%) scale(' + (!still && p % 1100 > 800 ? .86 : 1) + ')'; return; }
+    if (still) { put(A[0][0], A[0][1], true, 1); return; }
+    if (m.how === 'tap') { var S = 750, all = n * S + 900, u = p % all, i = Math.min(n - 1, Math.floor(u / S)), v = Math.min(1, (u - i * S) / S), a = A[Math.max(0, i - 1)], b = A[i], g = Math.min(1, v / .5); g = g * g * (3 - 2 * g);
+      put(a[0] + (b[0] - a[0]) * g, a[1] + (b[1] - a[1]) * g, v > .55 && v < .95, u > all - 300 ? 0 : 1); return; }
+    var len = [0], k; for (k = 1; k < n; k++) len.push(len[k - 1] + Math.hypot(A[k][0] - A[k - 1][0], A[k][1] - A[k - 1][1]));
+    var T = Math.max(700, Math.min(2200, len[n - 1] * 7)), full = T + 1100, w = p % full, d = len[n - 1] * Math.max(0, Math.min(1, (w - 350) / T));
+    for (k = 1; k < n - 1 && len[k] < d; k++); var f = n < 2 ? 0 : (d - len[k - 1]) / ((len[k] - len[k - 1]) || 1), P = A[k - 1], Q = A[Math.min(k, n - 1)];
+    put(P[0] + (Q[0] - P[0]) * f, P[1] + (Q[1] - P[1]) * f, w > 200 && w < T + 500, w > T + 750 ? 0 : 1);
+  }
+  requestAnimationFrame(frame);
+  function acted(ev) { if (!ev.isTrusted) return; on = false; clearTimeout(timer);
+    if (engine()) timer = setTimeout(function () { if (move()) { on = true; t0 = 0; } else end(); }, 6000); else end(); }
+  function end() { gone = true; if (box.parentNode) box.parentNode.removeChild(box);
+    ['pointerdown', 'keydown'].forEach(function (n) { document.removeEventListener(n, acted, true); }); }
+  ['pointerdown', 'keydown'].forEach(function (n) { document.addEventListener(n, acted, true); });
+  W.__fbHand = { move: move, showing: function () { return !gone && on && box.style.opacity === '1'; } };
 })();
 </script>
 <script id="fb-coach" data-fb-goal="Hop Bot 2969 home across the road and river." data-fb-touch="Swipe or tap to hop" data-fb-keys="Arrows or WASD hop" data-fb-gesture="native">
